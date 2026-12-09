@@ -1,8 +1,11 @@
 from fastapi import FastAPI
 
+from src.accounts.router import router as accounts_router
 from src.core.config import settings
 
 app = FastAPI(title=settings.PROJECT_NAME)
+
+app.include_router(accounts_router, prefix=settings.API_V1_STR)
 
 
 @app.get("/health")

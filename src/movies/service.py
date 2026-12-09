@@ -31,18 +31,16 @@ def _movie_load_options() -> tuple[Any, ...]:
     )
 
 
-async def list_movies(
-    db: AsyncSession,
-    page: int = 1,
-    size: int = 10,
+def _apply_movie_filters_and_sort(
+    stmt: Select[Any],
+    count_stmt: Select[Any],
     search: str | None = None,
     year: int | None = None,
     genre_id: int | None = None,
+    min_imdb: float | None = None,
+    max_imdb: float | None = None,
     sort_by: str = "id",
-) -> tuple[list[Movie], int]:
-    stmt: Select[Any] = select(Movie).options(*_movie_load_options())
-    count_stmt: Select[Any] = select(func.count(func.distinct(Movie.id)))
-
+) -> tuple[Select[Any], Select[Any]]:
     if search and search.strip():
         pattern = f"%{search.strip()}%"
         search_filter = or_(
@@ -59,8 +57,16 @@ async def list_movies(
         count_stmt = count_stmt.where(Movie.year == year)
 
     if genre_id is not None:
-        stmt = stmt.join(Movie.genres).where(Genre.id == genre_id)
-        count_stmt = count_stmt.join(Movie.genres).where(Genre.id == genre_id)
+        stmt = stmt.where(Movie.genres.any(Genre.id == genre_id))
+        count_stmt = count_stmt.where(Movie.genres.any(Genre.id == genre_id))
+
+    if min_imdb is not None:
+        stmt = stmt.where(Movie.imdb >= min_imdb)
+        count_stmt = count_stmt.where(Movie.imdb >= min_imdb)
+
+    if max_imdb is not None:
+        stmt = stmt.where(Movie.imdb <= max_imdb)
+        count_stmt = count_stmt.where(Movie.imdb <= max_imdb)
 
     sort_map: dict[str, Any] = {
         "id": Movie.id.desc(),
@@ -68,9 +74,37 @@ async def list_movies(
         "price_desc": Movie.price.desc(),
         "year_desc": Movie.year.desc(),
         "imdb_desc": Movie.imdb.desc(),
+        "popular_desc": Movie.votes.desc(),
     }
     order_clause = sort_map.get(sort_by, Movie.id.desc())
-    stmt = stmt.order_by(order_clause).offset((page - 1) * size).limit(size)
+    return stmt.order_by(order_clause), count_stmt
+
+
+async def list_movies(
+    db: AsyncSession,
+    page: int = 1,
+    size: int = 10,
+    search: str | None = None,
+    year: int | None = None,
+    genre_id: int | None = None,
+    min_imdb: float | None = None,
+    max_imdb: float | None = None,
+    sort_by: str = "id",
+) -> tuple[list[Movie], int]:
+    stmt: Select[Any] = select(Movie).options(*_movie_load_options())
+    count_stmt: Select[Any] = select(func.count(func.distinct(Movie.id)))
+
+    stmt, count_stmt = _apply_movie_filters_and_sort(
+        stmt=stmt,
+        count_stmt=count_stmt,
+        search=search,
+        year=year,
+        genre_id=genre_id,
+        min_imdb=min_imdb,
+        max_imdb=max_imdb,
+        sort_by=sort_by,
+    )
+    stmt = stmt.offset((page - 1) * size).limit(size)
 
     total_result = await db.execute(count_stmt)
     total: int = total_result.scalar_one()
@@ -254,6 +288,16 @@ async def add_movie_comment(
     movie_id: int,
     data: MovieCommentCreateRequest,
 ) -> MovieComment:
+    if data.parent_id is not None:
+        parent_res = await db.execute(
+            select(MovieComment).where(
+                MovieComment.id == data.parent_id,
+                MovieComment.movie_id == movie_id,
+            )
+        )
+        if parent_res.scalar_one_or_none() is None:
+            raise ValueError("Parent comment not found for this movie")
+
     comment = MovieComment(
         user_id=user_id,
         movie_id=movie_id,
@@ -299,26 +343,42 @@ async def list_favorite_movies(
     user_id: int,
     page: int = 1,
     size: int = 10,
+    search: str | None = None,
+    year: int | None = None,
+    genre_id: int | None = None,
+    min_imdb: float | None = None,
+    max_imdb: float | None = None,
+    sort_by: str = "id",
 ) -> tuple[list[Movie], int]:
     base_filter = FavoriteMovie.user_id == user_id
-
-    count_stmt = (
-        select(func.count(Movie.id))
-        .join(FavoriteMovie, FavoriteMovie.movie_id == Movie.id)
-        .where(base_filter)
-    )
-    total_result = await db.execute(count_stmt)
-    total: int = total_result.scalar_one()
 
     stmt: Select[Any] = (
         select(Movie)
         .options(*_movie_load_options())
         .join(FavoriteMovie, FavoriteMovie.movie_id == Movie.id)
         .where(base_filter)
-        .order_by(FavoriteMovie.id.desc())
-        .offset((page - 1) * size)
-        .limit(size)
     )
+    count_stmt: Select[Any] = (
+        select(func.count(func.distinct(Movie.id)))
+        .join(FavoriteMovie, FavoriteMovie.movie_id == Movie.id)
+        .where(base_filter)
+    )
+
+    stmt, count_stmt = _apply_movie_filters_and_sort(
+        stmt=stmt,
+        count_stmt=count_stmt,
+        search=search,
+        year=year,
+        genre_id=genre_id,
+        min_imdb=min_imdb,
+        max_imdb=max_imdb,
+        sort_by=sort_by,
+    )
+    stmt = stmt.offset((page - 1) * size).limit(size)
+
+    total_result = await db.execute(count_stmt)
+    total: int = total_result.scalar_one()
+
     movies_result = await db.execute(stmt)
     movies: list[Movie] = list(movies_result.scalars().unique().all())
     return movies, total

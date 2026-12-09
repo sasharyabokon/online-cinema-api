@@ -39,9 +39,11 @@ async def get_movies_list(
     search: str | None = Query(default=None),
     year: int | None = Query(default=None),
     genre_id: int | None = Query(default=None),
+    min_imdb: float | None = Query(default=None, ge=0.0, le=10.0),
+    max_imdb: float | None = Query(default=None, ge=0.0, le=10.0),
     sort_by: str = Query(
         default="id",
-        pattern="^(id|price_asc|price_desc|year_desc|imdb_desc)$",
+        pattern="^(id|price_asc|price_desc|year_desc|imdb_desc|popular_desc)$",
     ),
     db: AsyncSession = Depends(get_db),
 ) -> MovieListResponse:
@@ -52,6 +54,8 @@ async def get_movies_list(
         search=search,
         year=year,
         genre_id=genre_id,
+        min_imdb=min_imdb,
+        max_imdb=max_imdb,
         sort_by=sort_by,
     )
     items = [MovieShortResponse.model_validate(movie) for movie in movies]
@@ -67,6 +71,15 @@ async def get_movies_list(
 async def get_favorite_movies_endpoint(
     page: int = Query(default=1, ge=1),
     size: int = Query(default=10, ge=1, le=100),
+    search: str | None = Query(default=None),
+    year: int | None = Query(default=None),
+    genre_id: int | None = Query(default=None),
+    min_imdb: float | None = Query(default=None, ge=0.0, le=10.0),
+    max_imdb: float | None = Query(default=None, ge=0.0, le=10.0),
+    sort_by: str = Query(
+        default="id",
+        pattern="^(id|price_asc|price_desc|year_desc|imdb_desc|popular_desc)$",
+    ),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> MovieListResponse:
@@ -75,6 +88,12 @@ async def get_favorite_movies_endpoint(
         user_id=current_user.id,
         page=page,
         size=size,
+        search=search,
+        year=year,
+        genre_id=genre_id,
+        min_imdb=min_imdb,
+        max_imdb=max_imdb,
+        sort_by=sort_by,
     )
     items = [MovieShortResponse.model_validate(movie) for movie in movies]
     return MovieListResponse(
@@ -235,7 +254,13 @@ async def create_movie_comment_endpoint(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Movie not found",
         )
-    comment = await add_movie_comment(db, current_user.id, movie_id, payload)
+    try:
+        comment = await add_movie_comment(db, current_user.id, movie_id, payload)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
     return MovieCommentResponse.model_validate(comment)
 
 

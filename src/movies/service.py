@@ -1,6 +1,6 @@
 from typing import Any
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -41,12 +41,18 @@ async def list_movies(
     sort_by: str = "id",
 ) -> tuple[list[Movie], int]:
     stmt: Select[Any] = select(Movie).options(*_movie_load_options())
-    count_stmt: Select[Any] = select(func.count(Movie.id))
+    count_stmt: Select[Any] = select(func.count(func.distinct(Movie.id)))
 
-    if search:
+    if search and search.strip():
         pattern = f"%{search.strip()}%"
-        stmt = stmt.where(Movie.name.ilike(pattern))
-        count_stmt = count_stmt.where(Movie.name.ilike(pattern))
+        search_filter = or_(
+            Movie.name.ilike(pattern),
+            Movie.description.ilike(pattern),
+            Movie.stars.any(Star.name.ilike(pattern)),
+            Movie.directors.any(Director.name.ilike(pattern)),
+        )
+        stmt = stmt.where(search_filter)
+        count_stmt = count_stmt.where(search_filter)
 
     if year is not None:
         stmt = stmt.where(Movie.year == year)
@@ -286,3 +292,33 @@ async def toggle_favorite_movie(db: AsyncSession, user_id: int, movie_id: int) -
     db.add(fav)
     await db.commit()
     return True
+
+
+async def list_favorite_movies(
+    db: AsyncSession,
+    user_id: int,
+    page: int = 1,
+    size: int = 10,
+) -> tuple[list[Movie], int]:
+    base_filter = FavoriteMovie.user_id == user_id
+
+    count_stmt = (
+        select(func.count(Movie.id))
+        .join(FavoriteMovie, FavoriteMovie.movie_id == Movie.id)
+        .where(base_filter)
+    )
+    total_result = await db.execute(count_stmt)
+    total: int = total_result.scalar_one()
+
+    stmt: Select[Any] = (
+        select(Movie)
+        .options(*_movie_load_options())
+        .join(FavoriteMovie, FavoriteMovie.movie_id == Movie.id)
+        .where(base_filter)
+        .order_by(FavoriteMovie.id.desc())
+        .offset((page - 1) * size)
+        .limit(size)
+    )
+    movies_result = await db.execute(stmt)
+    movies: list[Movie] = list(movies_result.scalars().unique().all())
+    return movies, total

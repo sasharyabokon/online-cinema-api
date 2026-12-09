@@ -1,0 +1,288 @@
+from typing import Any
+
+from sqlalchemy import Select, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from src.movies.models import (
+    Certification,
+    Director,
+    FavoriteMovie,
+    Genre,
+    Movie,
+    MovieComment,
+    MovieLike,
+    MovieRating,
+    Star,
+)
+from src.movies.schemas import (
+    MovieCommentCreateRequest,
+    MovieCreateRequest,
+    MovieUpdateRequest,
+)
+
+
+def _movie_load_options() -> tuple[Any, ...]:
+    return (
+        selectinload(Movie.certification),
+        selectinload(Movie.genres),
+        selectinload(Movie.stars),
+        selectinload(Movie.directors),
+    )
+
+
+async def list_movies(
+    db: AsyncSession,
+    page: int = 1,
+    size: int = 10,
+    search: str | None = None,
+    year: int | None = None,
+    genre_id: int | None = None,
+    sort_by: str = "id",
+) -> tuple[list[Movie], int]:
+    stmt: Select[Any] = select(Movie).options(*_movie_load_options())
+    count_stmt: Select[Any] = select(func.count(Movie.id))
+
+    if search:
+        pattern = f"%{search.strip()}%"
+        stmt = stmt.where(Movie.name.ilike(pattern))
+        count_stmt = count_stmt.where(Movie.name.ilike(pattern))
+
+    if year is not None:
+        stmt = stmt.where(Movie.year == year)
+        count_stmt = count_stmt.where(Movie.year == year)
+
+    if genre_id is not None:
+        stmt = stmt.join(Movie.genres).where(Genre.id == genre_id)
+        count_stmt = count_stmt.join(Movie.genres).where(Genre.id == genre_id)
+
+    sort_map: dict[str, Any] = {
+        "id": Movie.id.desc(),
+        "price_asc": Movie.price.asc(),
+        "price_desc": Movie.price.desc(),
+        "year_desc": Movie.year.desc(),
+        "imdb_desc": Movie.imdb.desc(),
+    }
+    order_clause = sort_map.get(sort_by, Movie.id.desc())
+    stmt = stmt.order_by(order_clause).offset((page - 1) * size).limit(size)
+
+    total_result = await db.execute(count_stmt)
+    total: int = total_result.scalar_one()
+
+    movies_result = await db.execute(stmt)
+    movies: list[Movie] = list(movies_result.scalars().unique().all())
+    return movies, total
+
+
+async def get_movie_by_id(db: AsyncSession, movie_id: int) -> Movie | None:
+    stmt: Select[Any] = (
+        select(Movie).options(*_movie_load_options()).where(Movie.id == movie_id)
+    )
+    result = await db.execute(stmt)
+    return result.scalar_one_or_none()
+
+
+async def _fetch_relations(
+    db: AsyncSession,
+    genre_ids: list[int],
+    star_ids: list[int],
+    director_ids: list[int],
+) -> tuple[list[Genre], list[Star], list[Director]]:
+    genres: list[Genre] = []
+    if genre_ids:
+        genre_res = await db.execute(select(Genre).where(Genre.id.in_(genre_ids)))
+        genres = list(genre_res.scalars().all())
+
+    stars: list[Star] = []
+    if star_ids:
+        star_res = await db.execute(select(Star).where(Star.id.in_(star_ids)))
+        stars = list(star_res.scalars().all())
+
+    directors: list[Director] = []
+    if director_ids:
+        director_res = await db.execute(
+            select(Director).where(Director.id.in_(director_ids))
+        )
+        directors = list(director_res.scalars().all())
+
+    return genres, stars, directors
+
+
+async def create_movie(db: AsyncSession, data: MovieCreateRequest) -> Movie:
+    cert_res = await db.execute(
+        select(Certification).where(Certification.id == data.certification_id)
+    )
+    if cert_res.scalar_one_or_none() is None:
+        raise ValueError("Certification not found")
+
+    genres, stars, directors = await _fetch_relations(
+        db,
+        data.genre_ids,
+        data.star_ids,
+        data.director_ids,
+    )
+
+    movie = Movie(
+        name=data.name,
+        year=data.year,
+        time=data.time,
+        imdb=data.imdb,
+        votes=data.votes,
+        meta_score=data.meta_score,
+        gross=data.gross,
+        description=data.description,
+        price=data.price,
+        certification_id=data.certification_id,
+        genres=genres,
+        stars=stars,
+        directors=directors,
+    )
+    db.add(movie)
+    await db.commit()
+
+    created = await get_movie_by_id(db, movie.id)
+    assert created is not None
+    return created
+
+
+async def update_movie(
+    db: AsyncSession, movie: Movie, data: MovieUpdateRequest
+) -> Movie:
+    payload = data.model_dump(exclude_unset=True)
+
+    if "certification_id" in payload:
+        cert_res = await db.execute(
+            select(Certification).where(Certification.id == payload["certification_id"])
+        )
+        if cert_res.scalar_one_or_none() is None:
+            raise ValueError("Certification not found")
+
+    if "genre_ids" in payload:
+        genre_res = await db.execute(
+            select(Genre).where(Genre.id.in_(payload.pop("genre_ids") or []))
+        )
+        movie.genres = list(genre_res.scalars().all())
+
+    if "star_ids" in payload:
+        star_res = await db.execute(
+            select(Star).where(Star.id.in_(payload.pop("star_ids") or []))
+        )
+        movie.stars = list(star_res.scalars().all())
+
+    if "director_ids" in payload:
+        director_res = await db.execute(
+            select(Director).where(Director.id.in_(payload.pop("director_ids") or []))
+        )
+        movie.directors = list(director_res.scalars().all())
+
+    for field, value in payload.items():
+        setattr(movie, field, value)
+
+    await db.commit()
+    updated = await get_movie_by_id(db, movie.id)
+    assert updated is not None
+    return updated
+
+
+async def delete_movie(db: AsyncSession, movie: Movie) -> None:
+    await db.delete(movie)
+    await db.commit()
+
+
+async def toggle_movie_like(
+    db: AsyncSession, user_id: int, movie_id: int, is_like: bool
+) -> MovieLike | None:
+    res = await db.execute(
+        select(MovieLike).where(
+            MovieLike.user_id == user_id,
+            MovieLike.movie_id == movie_id,
+        )
+    )
+    existing = res.scalar_one_or_none()
+
+    if existing is not None and existing.is_like == is_like:
+        await db.delete(existing)
+        await db.commit()
+        return None
+
+    if existing is not None:
+        existing.is_like = is_like
+        await db.commit()
+        await db.refresh(existing)
+        return existing
+
+    like = MovieLike(user_id=user_id, movie_id=movie_id, is_like=is_like)
+    db.add(like)
+    await db.commit()
+    await db.refresh(like)
+    return like
+
+
+async def rate_movie(
+    db: AsyncSession, user_id: int, movie_id: int, rating: int
+) -> MovieRating:
+    res = await db.execute(
+        select(MovieRating).where(
+            MovieRating.user_id == user_id,
+            MovieRating.movie_id == movie_id,
+        )
+    )
+    existing = res.scalar_one_or_none()
+
+    if existing is not None:
+        existing.rating = rating
+        await db.commit()
+        await db.refresh(existing)
+        return existing
+
+    new_rating = MovieRating(user_id=user_id, movie_id=movie_id, rating=rating)
+    db.add(new_rating)
+    await db.commit()
+    await db.refresh(new_rating)
+    return new_rating
+
+
+async def add_movie_comment(
+    db: AsyncSession,
+    user_id: int,
+    movie_id: int,
+    data: MovieCommentCreateRequest,
+) -> MovieComment:
+    comment = MovieComment(
+        user_id=user_id,
+        movie_id=movie_id,
+        parent_id=data.parent_id,
+        content=data.content,
+    )
+    db.add(comment)
+    await db.commit()
+    await db.refresh(comment)
+    return comment
+
+
+async def list_movie_comments(db: AsyncSession, movie_id: int) -> list[MovieComment]:
+    res = await db.execute(
+        select(MovieComment)
+        .where(MovieComment.movie_id == movie_id)
+        .order_by(MovieComment.created_at.asc())
+    )
+    return list(res.scalars().all())
+
+
+async def toggle_favorite_movie(db: AsyncSession, user_id: int, movie_id: int) -> bool:
+    res = await db.execute(
+        select(FavoriteMovie).where(
+            FavoriteMovie.user_id == user_id,
+            FavoriteMovie.movie_id == movie_id,
+        )
+    )
+    existing = res.scalar_one_or_none()
+    if existing is not None:
+        await db.delete(existing)
+        await db.commit()
+        return False
+
+    fav = FavoriteMovie(user_id=user_id, movie_id=movie_id)
+    db.add(fav)
+    await db.commit()
+    return True

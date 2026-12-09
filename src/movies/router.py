@@ -20,6 +20,7 @@ from src.movies.service import (
     create_movie,
     delete_movie,
     get_movie_by_id,
+    list_favorite_movies,
     list_movie_comments,
     list_movies,
     rate_movie,
@@ -52,6 +53,28 @@ async def get_movies_list(
         year=year,
         genre_id=genre_id,
         sort_by=sort_by,
+    )
+    items = [MovieShortResponse.model_validate(movie) for movie in movies]
+    return MovieListResponse(
+        items=items,
+        total=total,
+        page=page,
+        size=size,
+    )
+
+
+@router.get("/favorites", response_model=MovieListResponse)
+async def get_favorite_movies_endpoint(
+    page: int = Query(default=1, ge=1),
+    size: int = Query(default=10, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> MovieListResponse:
+    movies, total = await list_favorite_movies(
+        db=db,
+        user_id=current_user.id,
+        page=page,
+        size=size,
     )
     items = [MovieShortResponse.model_validate(movie) for movie in movies]
     return MovieListResponse(

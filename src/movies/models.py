@@ -1,6 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
-import uuid
+from uuid import UUID as PyUUID, uuid4
 
 from sqlalchemy import (
     Boolean,
@@ -16,7 +16,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from src.core.database import Base
@@ -119,9 +119,9 @@ class Movie(Base):
     )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    uuid: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        default=uuid.uuid4,
+    uuid: Mapped[PyUUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        default=uuid4,
         unique=True,
         nullable=False,
     )

@@ -1,5 +1,5 @@
 from fastapi import Depends, FastAPI, Request
-from fastapi.openapi.docs import get_redoc_html, get_swagger_html
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse, JSONResponse
 
@@ -49,7 +49,7 @@ async def protected_swagger_ui(
     _: User = Depends(get_current_user),
 ) -> HTMLResponse:
     openapi_url = f"{request.scope.get('root_path', '')}/openapi.json"
-    return get_swagger_html(
+    return get_swagger_ui_html(
         openapi_url=openapi_url,
         title=f"{app.title} - Swagger UI",
     )

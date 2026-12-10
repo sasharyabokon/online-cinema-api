@@ -185,7 +185,13 @@ async def delete_movie_endpoint(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Movie not found",
         )
-    await delete_movie(db, movie)
+    try:
+        await delete_movie(db, movie)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
 
 
 @router.post("/{movie_id}/like", status_code=status.HTTP_200_OK)

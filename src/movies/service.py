@@ -20,6 +20,7 @@ from src.movies.schemas import (
     MovieCreateRequest,
     MovieUpdateRequest,
 )
+from src.orders.service import is_movie_purchased
 
 
 def _movie_load_options() -> tuple[Any, ...]:
@@ -225,6 +226,9 @@ async def update_movie(
 
 
 async def delete_movie(db: AsyncSession, movie: Movie) -> None:
+    if await is_movie_purchased(db, movie.id):
+        raise ValueError("Cannot delete a movie that has already been purchased")
+
     await db.delete(movie)
     await db.commit()
 

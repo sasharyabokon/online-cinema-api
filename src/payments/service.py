@@ -1,6 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 import json
+import logging
 from typing import Any
 from uuid import uuid4
 
@@ -8,9 +9,17 @@ from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from src.accounts.models import User
+from src.accounts.tasks import send_order_payment_email
 from src.core.config import settings
 from src.orders.models import Order, OrderItem, OrderStatusEnum
 from src.payments.models import Payment, PaymentItem, PaymentStatusEnum
+
+logger = logging.getLogger(__name__)
+
+DECLINED_PAYMENT_MESSAGE = (
+    "Payment was declined or canceled. Try a different payment method."
+)
 
 
 def _payment_load_options() -> tuple[Any, ...]:
@@ -22,6 +31,23 @@ def _order_item_price(order_item: OrderItem) -> Decimal:
     if price is None:
         price = getattr(order_item, "price_at_order", Decimal("0.00"))
     return Decimal(str(price))
+
+
+def _enqueue_payment_confirmation_email(
+    recipient_email: str | None,
+    order_id: int,
+    amount: Decimal,
+) -> None:
+    if not recipient_email:
+        return
+    try:
+        send_order_payment_email.delay(recipient_email, order_id, str(amount))
+    except Exception:
+        logger.warning(
+            "Failed to enqueue payment confirmation email for order #%s",
+            order_id,
+            exc_info=True,
+        )
 
 
 async def get_payment_by_id(
@@ -242,10 +268,19 @@ async def _mark_payment_succeeded(
     if order.status == OrderStatusEnum.CANCELED:
         raise ValueError("Cannot complete payment for a canceled order")
 
+    user_res = await db.execute(select(User).where(User.id == payment.user_id))
+    user = user_res.scalar_one_or_none()
+
     payment.status = PaymentStatusEnum.SUCCESSFUL
     order.status = OrderStatusEnum.PAID
     await db.commit()
     await db.refresh(payment)
+
+    _enqueue_payment_confirmation_email(
+        recipient_email=user.email if user is not None else None,
+        order_id=order.id,
+        amount=payment.amount,
+    )
     return payment
 
 
@@ -277,7 +312,8 @@ async def confirm_payment(
         raise ValueError("Only pending payments can be confirmed")
 
     if not success:
-        return await _mark_payment_canceled(db, payment)
+        await _mark_payment_canceled(db, payment)
+        raise ValueError(DECLINED_PAYMENT_MESSAGE)
 
     return await _mark_payment_succeeded(db, payment)
 

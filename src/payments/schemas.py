@@ -15,6 +15,14 @@ class PaymentConfirmRequest(BaseModel):
     success: bool = True
 
 
+class PaymentItemResponse(BaseModel):
+    id: int
+    order_item_id: int
+    price_at_payment: Decimal
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class PaymentResponse(BaseModel):
     id: int
     user_id: int
@@ -22,7 +30,9 @@ class PaymentResponse(BaseModel):
     amount: Decimal
     status: PaymentStatusEnum
     external_payment_id: str | None
+    checkout_url: str | None = None
     created_at: datetime
+    items: list[PaymentItemResponse] = []
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -32,3 +42,7 @@ class PaymentListResponse(BaseModel):
     total: int
     page: int
     size: int
+
+
+class WebhookAckResponse(BaseModel):
+    status: str

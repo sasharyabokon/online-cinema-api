@@ -6,13 +6,13 @@ from sqlalchemy import DateTime, Enum, ForeignKey, Numeric, String, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from src.core.database import Base
-from src.orders.models import Order
+from src.orders.models import Order, OrderItem
 
 
 class PaymentStatusEnum(str, enum.Enum):
     PENDING = "pending"
-    SUCCEEDED = "succeeded"
-    FAILED = "failed"
+    SUCCESSFUL = "successful"
+    CANCELED = "canceled"
     REFUNDED = "refunded"
 
 
@@ -51,3 +51,30 @@ class Payment(Base):
     )
 
     order: Mapped[Order] = relationship()
+    items: Mapped[list["PaymentItem"]] = relationship(
+        back_populates="payment",
+        cascade="all, delete-orphan",
+    )
+
+
+class PaymentItem(Base):
+    __tablename__ = "payment_items"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    payment_id: Mapped[int] = mapped_column(
+        ForeignKey("payments.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    order_item_id: Mapped[int] = mapped_column(
+        ForeignKey("order_items.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    price_at_payment: Mapped[Decimal] = mapped_column(
+        Numeric(10, 2),
+        nullable=False,
+    )
+
+    payment: Mapped[Payment] = relationship(back_populates="items")
+    order_item: Mapped[OrderItem] = relationship()

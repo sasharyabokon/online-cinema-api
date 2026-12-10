@@ -1,24 +1,54 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    status,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.accounts.dependencies import get_current_user
 from src.accounts.models import User
 from src.core.database import get_db
-from src.payments.models import PaymentStatusEnum
+from src.payments.models import Payment, PaymentStatusEnum
 from src.payments.schemas import (
     PaymentConfirmRequest,
     PaymentCreateRequest,
+    PaymentItemResponse,
     PaymentListResponse,
     PaymentResponse,
+    WebhookAckResponse,
 )
 from src.payments.service import (
     confirm_payment,
     create_payment,
     get_payment_by_id,
+    handle_stripe_webhook,
     list_user_payments,
 )
 
 router = APIRouter(prefix="/payments", tags=["Payments"])
+
+
+def _to_payment_response(
+    payment: Payment,
+    checkout_url: str | None = None,
+) -> PaymentResponse:
+    return PaymentResponse(
+        id=payment.id,
+        user_id=payment.user_id,
+        order_id=payment.order_id,
+        amount=payment.amount,
+        status=payment.status,
+        external_payment_id=payment.external_payment_id,
+        checkout_url=checkout_url,
+        created_at=payment.created_at,
+        items=[
+            PaymentItemResponse.model_validate(item) for item in payment.items
+        ],
+    )
 
 
 @router.post(
@@ -32,7 +62,7 @@ async def create_payment_endpoint(
     db: AsyncSession = Depends(get_db),
 ) -> PaymentResponse:
     try:
-        payment = await create_payment(
+        payment, checkout_url = await create_payment(
             db,
             user_id=current_user.id,
             order_id=payload.order_id,
@@ -47,7 +77,7 @@ async def create_payment_endpoint(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
-    return PaymentResponse.model_validate(payment)
+    return _to_payment_response(payment, checkout_url=checkout_url)
 
 
 @router.post("/{payment_id}/confirm", response_model=PaymentResponse)
@@ -75,7 +105,28 @@ async def confirm_payment_endpoint(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
-    return PaymentResponse.model_validate(payment)
+    return _to_payment_response(payment)
+
+
+@router.post("/webhook", response_model=WebhookAckResponse)
+async def stripe_webhook_endpoint(
+    request: Request,
+    stripe_signature: str | None = Header(default=None, alias="Stripe-Signature"),
+    db: AsyncSession = Depends(get_db),
+) -> WebhookAckResponse:
+    raw_body = await request.body()
+    try:
+        result = await handle_stripe_webhook(
+            db=db,
+            payload=raw_body,
+            sig_header=stripe_signature,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    return WebhookAckResponse(status=result)
 
 
 @router.get("", response_model=PaymentListResponse)
@@ -94,7 +145,7 @@ async def list_payments_endpoint(
         status_filter=status_filter,
     )
     return PaymentListResponse(
-        items=[PaymentResponse.model_validate(payment) for payment in payments],
+        items=[_to_payment_response(payment) for payment in payments],
         total=total,
         page=page,
         size=size,
@@ -113,4 +164,4 @@ async def get_payment_endpoint(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Payment not found",
         )
-    return PaymentResponse.model_validate(payment)
+    return _to_payment_response(payment)

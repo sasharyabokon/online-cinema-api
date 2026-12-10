@@ -28,6 +28,15 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
+    # Stripe
+    STRIPE_SECRET_KEY: str = ""
+    STRIPE_WEBHOOK_SECRET: str = ""
+    STRIPE_SUCCESS_URL: str = (
+        "http://localhost:8000/api/v1/payments/success"
+        "?session_id={CHECKOUT_SESSION_ID}"
+    )
+    STRIPE_CANCEL_URL: str = "http://localhost:8000/api/v1/payments/cancel"
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

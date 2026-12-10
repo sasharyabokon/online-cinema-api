@@ -1,3 +1,4 @@
+from datetime import datetime
 from decimal import Decimal
 import json
 from typing import Any
@@ -14,6 +15,13 @@ from src.payments.models import Payment, PaymentItem, PaymentStatusEnum
 
 def _payment_load_options() -> tuple[Any, ...]:
     return (selectinload(Payment.items),)
+
+
+def _order_item_price(order_item: OrderItem) -> Decimal:
+    price = getattr(order_item, "price_at_purchase", None)
+    if price is None:
+        price = getattr(order_item, "price_at_order", Decimal("0.00"))
+    return Decimal(str(price))
 
 
 async def get_payment_by_id(
@@ -52,6 +60,48 @@ async def list_user_payments(
     if status_filter is not None:
         stmt = stmt.where(Payment.status == status_filter)
         count_stmt = count_stmt.where(Payment.status == status_filter)
+
+    stmt = (
+        stmt.order_by(Payment.created_at.desc(), Payment.id.desc())
+        .offset((page - 1) * size)
+        .limit(size)
+    )
+
+    total_res = await db.execute(count_stmt)
+    total: int = total_res.scalar_one()
+
+    payments_res = await db.execute(stmt)
+    payments: list[Payment] = list(payments_res.scalars().all())
+    return payments, total
+
+
+async def list_all_payments(
+    db: AsyncSession,
+    page: int = 1,
+    size: int = 10,
+    user_id: int | None = None,
+    status_filter: PaymentStatusEnum | None = None,
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
+) -> tuple[list[Payment], int]:
+    stmt: Select[Any] = select(Payment).options(*_payment_load_options())
+    count_stmt: Select[Any] = select(func.count(Payment.id))
+
+    if user_id is not None:
+        stmt = stmt.where(Payment.user_id == user_id)
+        count_stmt = count_stmt.where(Payment.user_id == user_id)
+
+    if status_filter is not None:
+        stmt = stmt.where(Payment.status == status_filter)
+        count_stmt = count_stmt.where(Payment.status == status_filter)
+
+    if date_from is not None:
+        stmt = stmt.where(Payment.created_at >= date_from)
+        count_stmt = count_stmt.where(Payment.created_at >= date_from)
+
+    if date_to is not None:
+        stmt = stmt.where(Payment.created_at <= date_to)
+        count_stmt = count_stmt.where(Payment.created_at <= date_to)
 
     stmt = (
         stmt.order_by(Payment.created_at.desc(), Payment.id.desc())
@@ -139,7 +189,7 @@ async def create_payment(
         raise ValueError("Cannot create payment for an empty order")
 
     recalculated_total = sum(
-        (item.price_at_order for item in order.items),
+        (_order_item_price(item) for item in order.items),
         Decimal("0.00"),
     )
     if recalculated_total <= Decimal("0.00"):
@@ -162,7 +212,7 @@ async def create_payment(
             PaymentItem(
                 payment_id=payment.id,
                 order_item_id=order_item.id,
-                price_at_payment=order_item.price_at_order,
+                price_at_payment=_order_item_price(order_item),
             )
         )
 
@@ -230,6 +280,30 @@ async def confirm_payment(
         return await _mark_payment_canceled(db, payment)
 
     return await _mark_payment_succeeded(db, payment)
+
+
+async def refund_payment(
+    db: AsyncSession,
+    payment_id: int,
+) -> Payment:
+    payment = await get_payment_by_id(db, payment_id)
+    if payment is None:
+        raise LookupError("Payment not found")
+
+    if payment.status != PaymentStatusEnum.SUCCESSFUL:
+        raise ValueError("Only successful payments can be refunded")
+
+    order_res = await db.execute(select(Order).where(Order.id == payment.order_id))
+    order = order_res.scalar_one_or_none()
+
+    payment.status = PaymentStatusEnum.REFUNDED
+    if order is not None and order.status == OrderStatusEnum.PAID:
+        order.status = OrderStatusEnum.CANCELED
+
+    await db.commit()
+    refreshed = await get_payment_by_id(db, payment.id)
+    assert refreshed is not None
+    return refreshed
 
 
 async def handle_stripe_webhook(

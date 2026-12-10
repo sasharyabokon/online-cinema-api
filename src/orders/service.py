@@ -1,3 +1,4 @@
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
@@ -152,3 +153,45 @@ async def is_movie_purchased(db: AsyncSession, movie_id: int) -> bool:
         .limit(1)
     )
     return res.scalar_one_or_none() is not None
+
+
+async def list_all_orders(
+    db: AsyncSession,
+    page: int = 1,
+    size: int = 10,
+    user_id: int | None = None,
+    status_filter: OrderStatusEnum | None = None,
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
+) -> tuple[list[Order], int]:
+    stmt: Select[Any] = select(Order).options(*_order_load_options())
+    count_stmt: Select[Any] = select(func.count(Order.id))
+
+    if user_id is not None:
+        stmt = stmt.where(Order.user_id == user_id)
+        count_stmt = count_stmt.where(Order.user_id == user_id)
+
+    if status_filter is not None:
+        stmt = stmt.where(Order.status == status_filter)
+        count_stmt = count_stmt.where(Order.status == status_filter)
+
+    if date_from is not None:
+        stmt = stmt.where(Order.created_at >= date_from)
+        count_stmt = count_stmt.where(Order.created_at >= date_from)
+
+    if date_to is not None:
+        stmt = stmt.where(Order.created_at <= date_to)
+        count_stmt = count_stmt.where(Order.created_at <= date_to)
+
+    stmt = (
+        stmt.order_by(Order.created_at.desc(), Order.id.desc())
+        .offset((page - 1) * size)
+        .limit(size)
+    )
+
+    total_res = await db.execute(count_stmt)
+    total: int = total_res.scalar_one()
+
+    orders_res = await db.execute(stmt)
+    orders: list[Order] = list(orders_res.scalars().unique().all())
+    return orders, total

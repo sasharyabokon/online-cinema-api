@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from fastapi import (
     APIRouter,
     Depends,
@@ -9,8 +11,8 @@ from fastapi import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.accounts.dependencies import get_current_user
-from src.accounts.models import User
+from src.accounts.dependencies import get_current_user, require_groups
+from src.accounts.models import User, UserGroupEnum
 from src.core.database import get_db
 from src.payments.models import Payment, PaymentStatusEnum
 from src.payments.schemas import (
@@ -26,7 +28,9 @@ from src.payments.service import (
     create_payment,
     get_payment_by_id,
     handle_stripe_webhook,
+    list_all_payments,
     list_user_payments,
+    refund_payment,
 )
 
 router = APIRouter(prefix="/payments", tags=["Payments"])
@@ -45,10 +49,67 @@ def _to_payment_response(
         external_payment_id=payment.external_payment_id,
         checkout_url=checkout_url,
         created_at=payment.created_at,
-        items=[
-            PaymentItemResponse.model_validate(item) for item in payment.items
-        ],
+        items=[PaymentItemResponse.model_validate(item) for item in payment.items],
     )
+
+
+@router.get(
+    "/admin/all",
+    response_model=PaymentListResponse,
+    dependencies=[
+        Depends(require_groups(UserGroupEnum.MODERATOR, UserGroupEnum.ADMIN))
+    ],
+)
+async def list_all_payments_admin_endpoint(
+    page: int = Query(1, ge=1),
+    size: int = Query(10, ge=1, le=100),
+    user_id: int | None = Query(None, gt=0),
+    status_filter: PaymentStatusEnum | None = Query(None, alias="status"),
+    date_from: datetime | None = Query(None),
+    date_to: datetime | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+) -> PaymentListResponse:
+    payments, total = await list_all_payments(
+        db=db,
+        page=page,
+        size=size,
+        user_id=user_id,
+        status_filter=status_filter,
+        date_from=date_from,
+        date_to=date_to,
+    )
+    return PaymentListResponse(
+        items=[_to_payment_response(payment) for payment in payments],
+        total=total,
+        page=page,
+        size=size,
+    )
+
+
+@router.post(
+    "/admin/{payment_id}/refund",
+    response_model=PaymentResponse,
+    dependencies=[
+        Depends(require_groups(UserGroupEnum.MODERATOR, UserGroupEnum.ADMIN))
+    ],
+)
+async def refund_payment_admin_endpoint(
+    payment_id: int,
+    db: AsyncSession = Depends(get_db),
+) -> PaymentResponse:
+    try:
+        payment = await refund_payment(db=db, payment_id=payment_id)
+    except LookupError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    return _to_payment_response(payment)
 
 
 @router.post(

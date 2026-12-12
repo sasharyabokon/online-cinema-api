@@ -7,6 +7,7 @@ from sqlalchemy.orm import selectinload
 
 from src.cart.models import CartItem
 from src.movies.models import Movie
+from src.orders.models import Order, OrderItem, OrderStatusEnum
 
 
 def _cart_item_load_options() -> tuple[Any, ...]:
@@ -36,6 +37,25 @@ def calculate_cart_totals(items: list[CartItem]) -> tuple[int, Decimal]:
     return total_items, total_price
 
 
+async def _is_movie_purchased_by_user(
+    db: AsyncSession,
+    user_id: int,
+    movie_id: int,
+) -> bool:
+    stmt = (
+        select(OrderItem.id)
+        .join(Order, Order.id == OrderItem.order_id)
+        .where(
+            Order.user_id == user_id,
+            Order.status == OrderStatusEnum.PAID,
+            OrderItem.movie_id == movie_id,
+        )
+        .limit(1)
+    )
+    res = await db.execute(stmt)
+    return res.scalar_one_or_none() is not None
+
+
 async def add_movie_to_cart(
     db: AsyncSession,
     user_id: int,
@@ -44,6 +64,11 @@ async def add_movie_to_cart(
     movie_res = await db.execute(select(Movie).where(Movie.id == movie_id))
     if movie_res.scalar_one_or_none() is None:
         raise LookupError("Movie not found")
+
+    if await _is_movie_purchased_by_user(db, user_id=user_id, movie_id=movie_id):
+        raise ValueError(
+            "You have already purchased this movie; repeat purchase is not allowed"
+        )
 
     existing_res = await db.execute(
         select(CartItem).where(

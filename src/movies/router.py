@@ -5,6 +5,7 @@ from src.accounts.dependencies import get_current_user, require_groups
 from src.accounts.models import User, UserGroupEnum
 from src.core.database import get_db
 from src.movies.schemas import (
+    GenreWithCountResponse,
     MovieCommentCreateRequest,
     MovieCommentResponse,
     MovieCreateRequest,
@@ -21,6 +22,7 @@ from src.movies.service import (
     delete_movie,
     get_movie_by_id,
     list_favorite_movies,
+    list_genres_with_movie_counts,
     list_movie_comments,
     list_movies,
     rate_movie,
@@ -30,6 +32,14 @@ from src.movies.service import (
 )
 
 router = APIRouter(prefix="/movies", tags=["Movies"])
+
+
+@router.get("/genres", response_model=list[GenreWithCountResponse])
+async def get_genres_with_counts_endpoint(
+    db: AsyncSession = Depends(get_db),
+) -> list[GenreWithCountResponse]:
+    genres = await list_genres_with_movie_counts(db)
+    return [GenreWithCountResponse.model_validate(item) for item in genres]
 
 
 @router.get("", response_model=MovieListResponse)

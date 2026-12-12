@@ -1,3 +1,4 @@
+import logging
 from typing import Any
 
 from sqlalchemy import Select, func, or_, select
@@ -14,6 +15,7 @@ from src.movies.models import (
     MovieLike,
     MovieRating,
     Star,
+    movie_genres,
 )
 from src.movies.schemas import (
     MovieCommentCreateRequest,
@@ -21,6 +23,8 @@ from src.movies.schemas import (
     MovieUpdateRequest,
 )
 from src.orders.service import is_movie_purchased
+
+logger = logging.getLogger(__name__)
 
 
 def _movie_load_options() -> tuple[Any, ...]:
@@ -79,6 +83,30 @@ def _apply_movie_filters_and_sort(
     }
     order_clause = sort_map.get(sort_by, Movie.id.desc())
     return stmt.order_by(order_clause), count_stmt
+
+
+async def list_genres_with_movie_counts(
+    db: AsyncSession,
+) -> list[dict[str, Any]]:
+    stmt = (
+        select(
+            Genre.id,
+            Genre.name,
+            func.count(movie_genres.c.movie_id).label("movies_count"),
+        )
+        .outerjoin(movie_genres, Genre.id == movie_genres.c.genre_id)
+        .group_by(Genre.id, Genre.name)
+        .order_by(Genre.name.asc(), Genre.id.asc())
+    )
+    result = await db.execute(stmt)
+    return [
+        {
+            "id": row.id,
+            "name": row.name,
+            "movies_count": int(row.movies_count or 0),
+        }
+        for row in result.all()
+    ]
 
 
 async def list_movies(
@@ -292,6 +320,7 @@ async def add_movie_comment(
     movie_id: int,
     data: MovieCommentCreateRequest,
 ) -> MovieComment:
+    parent_comment: MovieComment | None = None
     if data.parent_id is not None:
         parent_res = await db.execute(
             select(MovieComment).where(
@@ -299,7 +328,8 @@ async def add_movie_comment(
                 MovieComment.movie_id == movie_id,
             )
         )
-        if parent_res.scalar_one_or_none() is None:
+        parent_comment = parent_res.scalar_one_or_none()
+        if parent_comment is None:
             raise ValueError("Parent comment not found for this movie")
 
     comment = MovieComment(
@@ -311,6 +341,16 @@ async def add_movie_comment(
     db.add(comment)
     await db.commit()
     await db.refresh(comment)
+
+    if parent_comment is not None and parent_comment.user_id != user_id:
+        logger.info(
+            "Notify user #%s: comment #%s received a reply (comment #%s) on movie #%s",
+            parent_comment.user_id,
+            parent_comment.id,
+            comment.id,
+            movie_id,
+        )
+
     return comment
 
 

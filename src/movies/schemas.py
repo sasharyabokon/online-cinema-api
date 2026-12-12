@@ -12,6 +12,10 @@ class GenreResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class GenreWithCountResponse(GenreResponse):
+    movies_count: int = 0
+
+
 class StarResponse(BaseModel):
     id: int
     name: str

@@ -10,6 +10,8 @@ from src.core.config import settings
 from src.core.database import Base
 from src.accounts import models as accounts_models  # noqa: F401
 from src.movies import models as movies_models  # noqa: F401
+from src.cart import models as cart_models  # noqa: F401
+from src.orders import models as orders_models  # noqa: F401
 from src.payments import models as payments_models  # noqa: F401
 
 config = context.config

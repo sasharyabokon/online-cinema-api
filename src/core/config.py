@@ -11,9 +11,12 @@ class Settings(BaseSettings):
     POSTGRES_DB: str = "online_cinema"
     POSTGRES_HOST: str = "localhost"
     POSTGRES_PORT: int = 5432
+    DATABASE_URL_OVERRIDE: str | None = None
 
     @property
     def DATABASE_URL(self) -> str:
+        if self.DATABASE_URL_OVERRIDE:
+            return self.DATABASE_URL_OVERRIDE
         return (
             f"postgresql+asyncpg://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}"
             f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"

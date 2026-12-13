@@ -24,7 +24,11 @@ class UserGroup(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     name: Mapped[UserGroupEnum] = mapped_column(
-        SQLEnum(UserGroupEnum, name="user_group_enum"),
+        SQLEnum(
+            UserGroupEnum,
+            name="user_group_enum",
+            values_callable=lambda enum_cls: [item.value for item in enum_cls],
+        ),
         unique=True,
         nullable=False,
     )
@@ -81,7 +85,11 @@ class UserProfile(Base):
     last_name: Mapped[str | None] = mapped_column(String(100))
     avatar: Mapped[str | None] = mapped_column(String(255))
     gender: Mapped[GenderEnum | None] = mapped_column(
-        SQLEnum(GenderEnum, name="gender_enum")
+        SQLEnum(
+            GenderEnum,
+            name="gender_enum",
+            values_callable=lambda enum_cls: [item.value for item in enum_cls],
+        )
     )
     date_of_birth: Mapped[date | None] = mapped_column(Date)
     info: Mapped[str | None] = mapped_column(Text)

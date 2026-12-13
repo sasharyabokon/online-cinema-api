@@ -26,11 +26,6 @@ app.include_router(orders_router, prefix=settings.API_V1_STR)
 app.include_router(payments_router, prefix=settings.API_V1_STR)
 
 
-@app.get("/health")
-async def health_check() -> dict[str, str]:
-    return {"status": "ok"}
-
-
 @app.get("/openapi.json", include_in_schema=False)
 async def protected_openapi_schema(
     _: User = Depends(get_current_user),

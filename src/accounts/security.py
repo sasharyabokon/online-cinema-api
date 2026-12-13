@@ -1,4 +1,5 @@
 import re
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -50,6 +51,7 @@ def create_refresh_token(
     payload: dict[str, Any] = {
         "sub": str(subject),
         "type": "refresh",
+        "jti": secrets.token_urlsafe(16),
         "exp": expire,
     }
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)

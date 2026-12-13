@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import secrets
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -22,6 +22,10 @@ from src.accounts.security import (
     hash_password,
     verify_password,
 )
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
 async def get_or_create_group(db: AsyncSession, group_name: UserGroupEnum) -> UserGroup:
@@ -123,7 +127,7 @@ async def refresh_tokens(
     if stored_token is None:
         return None
 
-    if stored_token.expires_at <= datetime.now(timezone.utc):
+    if _ensure_utc(stored_token.expires_at) <= datetime.now(timezone.utc):
         await db.delete(stored_token)
         await db.commit()
         return None
@@ -184,7 +188,7 @@ async def activate_user(db: AsyncSession, token_str: str) -> User:
     if activation is None:
         raise ValueError("Invalid activation token")
 
-    if activation.expires_at <= datetime.now(timezone.utc):
+    if _ensure_utc(activation.expires_at) <= datetime.now(timezone.utc):
         raise ValueError("Activation token has expired")
 
     user = activation.user
@@ -253,7 +257,7 @@ async def reset_password(db: AsyncSession, token_str: str, new_password: str) ->
     if reset_token is None:
         raise ValueError("Invalid password reset token")
 
-    if reset_token.expires_at <= datetime.now(timezone.utc):
+    if _ensure_utc(reset_token.expires_at) <= datetime.now(timezone.utc):
         await db.delete(reset_token)
         await db.commit()
         raise ValueError("Password reset token has expired")
@@ -268,8 +272,13 @@ async def set_user_group(
     db: AsyncSession, user: User, group_name: UserGroupEnum
 ) -> User:
     group = await get_or_create_group(db, group_name)
-    user.group_id = group.id
+    user_id = user.id
+    await db.execute(
+        update(User).where(User.id == user_id).values(group_id=group.id)
+    )
     await db.commit()
-    updated = await get_user_by_id(db, user.id)
+    db.expire(user)
+    updated = await get_user_by_id(db, user_id)
     assert updated is not None
+    await db.refresh(updated, attribute_names=["group"])
     return updated

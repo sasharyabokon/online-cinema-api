@@ -1,19 +1,77 @@
 from decimal import Decimal
+import hashlib
+import hmac
 import json
+import os
+import time
+from unittest.mock import MagicMock, patch
 
 from httpx import AsyncClient
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.accounts.models import UserGroupEnum
 from src.accounts.schemas import UserRegisterRequest
 from src.accounts.service import register_user, set_user_group
+from src.core.config import settings
 from src.movies.models import Certification, Genre, Movie
 from src.orders.models import Order, OrderStatusEnum
 from src.payments.models import PaymentStatusEnum
 
 
+@pytest.fixture(autouse=True)
+def _stub_stripe():
+    session_counter = 0
+
+    def _fake_create_checkout(
+        payment_id: int,
+        order_id: int,
+        user_id: int,
+        amount: Decimal,
+    ) -> tuple[str, str | None]:
+        nonlocal session_counter
+        session_counter += 1
+        return (
+            f"cs_test_{session_counter}_{payment_id}_{order_id}",
+            "https://checkout.stripe.test/pay",
+        )
+
+    fake_refund = MagicMock(return_value={"id": "re_test_123"})
+
+    with (
+        patch(
+            "src.payments.service._create_stripe_checkout",
+            side_effect=_fake_create_checkout,
+        ),
+        patch(
+            "src.payments.service._create_stripe_refund",
+            side_effect=fake_refund,
+        ),
+    ):
+        yield
+
+
 def _auth_headers(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+def _signed_webhook_headers(payload: bytes) -> dict[str, str]:
+    secret = (
+        settings.STRIPE_WEBHOOK_SECRET
+        or os.environ.get("STRIPE_WEBHOOK_SECRET")
+        or "whsec_test_secret"
+    )
+    timestamp = int(time.time())
+    signed_payload = f"{timestamp}.{payload.decode('utf-8')}".encode("utf-8")
+    signature = hmac.new(
+        secret.encode("utf-8"),
+        signed_payload,
+        hashlib.sha256,
+    ).hexdigest()
+    return {
+        "Content-Type": "application/json",
+        "Stripe-Signature": f"t={timestamp},v1={signature}",
+    }
 
 
 async def _create_active_user_and_token(
@@ -110,20 +168,37 @@ async def test_payment_create_confirm_and_blocks_repeat_purchase(
     assert Decimal(payment_data["amount"]) == Decimal("15.00")
     assert ext_id
 
-    wrong_ext = await client.post(
-        f"/api/v1/payments/{payment_id}/confirm",
-        headers=_auth_headers(token),
-        json={"external_payment_id": "cs_wrong", "success": True},
+    webhook_payload = json.dumps(
+        {
+            "type": "checkout.session.completed",
+            "data": {"object": {"id": ext_id}},
+        }
+    ).encode("utf-8")
+
+    invalid_sig_resp = await client.post(
+        "/api/v1/payments/webhook",
+        content=webhook_payload,
+        headers={
+            "Content-Type": "application/json",
+            "Stripe-Signature": "t=1,v1=invalid",
+        },
     )
-    assert wrong_ext.status_code == 400
+    assert invalid_sig_resp.status_code == 400
 
     confirm_resp = await client.post(
-        f"/api/v1/payments/{payment_id}/confirm",
-        headers=_auth_headers(token),
-        json={"external_payment_id": ext_id, "success": True},
+        "/api/v1/payments/webhook",
+        content=webhook_payload,
+        headers=_signed_webhook_headers(webhook_payload),
     )
     assert confirm_resp.status_code == 200
-    assert confirm_resp.json()["status"] == PaymentStatusEnum.SUCCESSFUL.value
+    assert confirm_resp.json()["status"] == "marked_successful"
+
+    payment_detail = await client.get(
+        f"/api/v1/payments/{payment_id}",
+        headers=_auth_headers(token),
+    )
+    assert payment_detail.status_code == 200
+    assert payment_detail.json()["status"] == PaymentStatusEnum.SUCCESSFUL.value
 
     order_detail = await client.get(
         f"/api/v1/orders/{order_id}",
@@ -162,12 +237,19 @@ async def test_payment_decline_webhook_and_admin_refund(
     assert p1_resp.status_code == 201
     p1 = p1_resp.json()
 
+    decline_payload = json.dumps(
+        {
+            "type": "payment_intent.payment_failed",
+            "data": {"object": {"id": p1["external_payment_id"]}},
+        }
+    ).encode("utf-8")
     decline_resp = await client.post(
-        f"/api/v1/payments/{p1['id']}/confirm",
-        headers=_auth_headers(user_token),
-        json={"external_payment_id": p1["external_payment_id"], "success": False},
+        "/api/v1/payments/webhook",
+        content=decline_payload,
+        headers=_signed_webhook_headers(decline_payload),
     )
-    assert decline_resp.status_code == 400
+    assert decline_resp.status_code == 200
+    assert decline_resp.json()["status"] == "marked_canceled"
 
     p1_after = await client.get(
         f"/api/v1/payments/{p1['id']}",
@@ -198,7 +280,7 @@ async def test_payment_decline_webhook_and_admin_refund(
     wh_resp = await client.post(
         "/api/v1/payments/webhook",
         content=webhook_payload,
-        headers={"Content-Type": "application/json"},
+        headers=_signed_webhook_headers(webhook_payload),
     )
     assert wh_resp.status_code == 200
     assert wh_resp.json()["status"] == "marked_successful"

@@ -1,6 +1,5 @@
 from datetime import datetime
 from decimal import Decimal
-import json
 import logging
 from typing import Any
 from uuid import uuid4
@@ -27,10 +26,7 @@ def _payment_load_options() -> tuple[Any, ...]:
 
 
 def _order_item_price(order_item: OrderItem) -> Decimal:
-    price = getattr(order_item, "price_at_purchase", None)
-    if price is None:
-        price = getattr(order_item, "price_at_order", Decimal("0.00"))
-    return Decimal(str(price))
+    return Decimal(str(order_item.price_at_purchase))
 
 
 def _enqueue_payment_confirmation_email(
@@ -48,6 +44,13 @@ def _enqueue_payment_confirmation_email(
             order_id,
             exc_info=True,
         )
+
+
+def _get_stripe_client() -> Any:
+    import stripe  # type: ignore[import-not-found]
+
+    stripe.api_key = settings.STRIPE_SECRET_KEY
+    return stripe
 
 
 async def get_payment_by_id(
@@ -150,13 +153,10 @@ def _create_stripe_checkout(
     amount: Decimal,
 ) -> tuple[str, str | None]:
     fallback_id = f"cs_local_{uuid4().hex}"
-    secret_key = getattr(settings, "STRIPE_SECRET_KEY", "")
-    if not secret_key:
+    if not settings.STRIPE_SECRET_KEY:
         return fallback_id, None
 
-    import stripe  # type: ignore[import-not-found]
-
-    stripe.api_key = secret_key
+    stripe = _get_stripe_client()
     unit_amount = int((amount * Decimal("100")).quantize(Decimal("1")))
     session = stripe.checkout.Session.create(
         mode="payment",
@@ -177,16 +177,8 @@ def _create_stripe_checkout(
             "order_id": str(order_id),
             "user_id": str(user_id),
         },
-        success_url=getattr(
-            settings,
-            "STRIPE_SUCCESS_URL",
-            "http://localhost:8000/api/v1/payments/success",
-        ),
-        cancel_url=getattr(
-            settings,
-            "STRIPE_CANCEL_URL",
-            "http://localhost:8000/api/v1/payments/cancel",
-        ),
+        success_url=settings.STRIPE_SUCCESS_URL,
+        cancel_url=settings.STRIPE_CANCEL_URL,
     )
     return str(session.id), getattr(session, "url", None)
 
@@ -196,7 +188,7 @@ async def create_payment(
     user_id: int,
     order_id: int,
 ) -> tuple[Payment, str | None]:
-    order_res = await db.execute(
+    order_stmt = (
         select(Order)
         .options(selectinload(Order.items).selectinload(OrderItem.movie))
         .where(
@@ -204,6 +196,11 @@ async def create_payment(
             Order.user_id == user_id,
         )
     )
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name != "sqlite":
+        order_stmt = order_stmt.with_for_update()
+
+    order_res = await db.execute(order_stmt)
     order = order_res.scalar_one_or_none()
     if order is None:
         raise LookupError("Order not found")
@@ -213,6 +210,33 @@ async def create_payment(
 
     if not order.items:
         raise ValueError("Cannot create payment for an empty order")
+
+    existing_pending_res = await db.execute(
+        select(Payment)
+        .options(*_payment_load_options())
+        .where(
+            Payment.order_id == order.id,
+            Payment.user_id == user_id,
+            Payment.status == PaymentStatusEnum.PENDING,
+        )
+        .order_by(Payment.id.desc())
+        .limit(1)
+    )
+    existing_pending = existing_pending_res.scalar_one_or_none()
+    if existing_pending is not None:
+        checkout_url: str | None = None
+        if (
+            settings.STRIPE_SECRET_KEY
+            and existing_pending.external_payment_id
+            and not existing_pending.external_payment_id.startswith("cs_local_")
+            and not existing_pending.external_payment_id.startswith("cs_pending_")
+        ):
+            stripe = _get_stripe_client()
+            session = stripe.checkout.Session.retrieve(
+                existing_pending.external_payment_id
+            )
+            checkout_url = getattr(session, "url", None)
+        return existing_pending, checkout_url
 
     recalculated_total = sum(
         (_order_item_price(item) for item in order.items),
@@ -256,66 +280,98 @@ async def create_payment(
     return created, checkout_url
 
 
-async def _mark_payment_succeeded(
+async def _sync_payment_and_order_status(
     db: AsyncSession,
     payment: Payment,
+    payment_status: PaymentStatusEnum,
+    order_status: OrderStatusEnum | None = None,
+    send_email: bool = False,
 ) -> Payment:
     order_res = await db.execute(select(Order).where(Order.id == payment.order_id))
     order = order_res.scalar_one_or_none()
     if order is None:
         raise LookupError("Associated order not found")
 
-    if order.status == OrderStatusEnum.CANCELED:
+    if (
+        payment_status == PaymentStatusEnum.SUCCESSFUL
+        and order.status == OrderStatusEnum.CANCELED
+    ):
         raise ValueError("Cannot complete payment for a canceled order")
 
-    user_res = await db.execute(select(User).where(User.id == payment.user_id))
-    user = user_res.scalar_one_or_none()
+    user: User | None = None
+    if send_email:
+        user_res = await db.execute(select(User).where(User.id == payment.user_id))
+        user = user_res.scalar_one_or_none()
 
-    payment.status = PaymentStatusEnum.SUCCESSFUL
-    order.status = OrderStatusEnum.PAID
+    payment.status = payment_status
+    if order_status is not None:
+        order.status = order_status
+
     await db.commit()
     await db.refresh(payment)
 
-    _enqueue_payment_confirmation_email(
-        recipient_email=user.email if user is not None else None,
-        order_id=order.id,
-        amount=payment.amount,
-    )
+    if send_email:
+        _enqueue_payment_confirmation_email(
+            recipient_email=user.email if user is not None else None,
+            order_id=order.id,
+            amount=payment.amount,
+        )
     return payment
+
+
+async def _mark_payment_succeeded(
+    db: AsyncSession,
+    payment: Payment,
+) -> Payment:
+    return await _sync_payment_and_order_status(
+        db=db,
+        payment=payment,
+        payment_status=PaymentStatusEnum.SUCCESSFUL,
+        order_status=OrderStatusEnum.PAID,
+        send_email=True,
+    )
 
 
 async def _mark_payment_canceled(
     db: AsyncSession,
     payment: Payment,
 ) -> Payment:
-    payment.status = PaymentStatusEnum.CANCELED
-    await db.commit()
-    await db.refresh(payment)
-    return payment
+    return await _sync_payment_and_order_status(
+        db=db,
+        payment=payment,
+        payment_status=PaymentStatusEnum.CANCELED,
+        order_status=None,
+        send_email=False,
+    )
 
 
-async def confirm_payment(
-    db: AsyncSession,
-    payment_id: int,
-    user_id: int,
-    external_payment_id: str,
-    success: bool,
-) -> Payment:
-    payment = await get_payment_by_id(db, payment_id, user_id=user_id)
-    if payment is None:
-        raise LookupError("Payment not found")
+def _create_stripe_refund(payment: Payment) -> None:
+    if not settings.STRIPE_SECRET_KEY:
+        return
+    if not payment.external_payment_id or payment.external_payment_id.startswith(
+        "cs_local_"
+    ):
+        return
 
-    if payment.external_payment_id != external_payment_id:
-        raise ValueError("Invalid external payment ID")
+    stripe = _get_stripe_client()
+    refund_params: dict[str, Any] = {
+        "metadata": {
+            "payment_id": str(payment.id),
+            "order_id": str(payment.order_id),
+        }
+    }
+    if payment.external_payment_id.startswith("pi_"):
+        refund_params["payment_intent"] = payment.external_payment_id
+    elif payment.external_payment_id.startswith("ch_"):
+        refund_params["charge"] = payment.external_payment_id
+    else:
+        session = stripe.checkout.Session.retrieve(payment.external_payment_id)
+        payment_intent = getattr(session, "payment_intent", None)
+        if not payment_intent:
+            raise ValueError("Stripe checkout session has no payment_intent to refund")
+        refund_params["payment_intent"] = payment_intent
 
-    if payment.status != PaymentStatusEnum.PENDING:
-        raise ValueError("Only pending payments can be confirmed")
-
-    if not success:
-        await _mark_payment_canceled(db, payment)
-        raise ValueError(DECLINED_PAYMENT_MESSAGE)
-
-    return await _mark_payment_succeeded(db, payment)
+    stripe.Refund.create(**refund_params)
 
 
 async def refund_payment(
@@ -329,17 +385,85 @@ async def refund_payment(
     if payment.status != PaymentStatusEnum.SUCCESSFUL:
         raise ValueError("Only successful payments can be refunded")
 
-    order_res = await db.execute(select(Order).where(Order.id == payment.order_id))
-    order = order_res.scalar_one_or_none()
+    _create_stripe_refund(payment)
 
-    payment.status = PaymentStatusEnum.REFUNDED
-    if order is not None and order.status == OrderStatusEnum.PAID:
-        order.status = OrderStatusEnum.CANCELED
-
-    await db.commit()
+    await _sync_payment_and_order_status(
+        db=db,
+        payment=payment,
+        payment_status=PaymentStatusEnum.REFUNDED,
+        order_status=OrderStatusEnum.CANCELED,
+        send_email=False,
+    )
     refreshed = await get_payment_by_id(db, payment.id)
     assert refreshed is not None
     return refreshed
+
+
+def _event_to_dict(event: Any) -> dict[str, Any]:
+    if hasattr(event, "to_dict"):
+        converted = event.to_dict()
+        if isinstance(converted, dict):
+            return converted
+    if isinstance(event, dict):
+        return event
+    return {}
+
+
+async def _find_payment_for_webhook(
+    db: AsyncSession,
+    data_obj: dict[str, Any],
+) -> Payment | None:
+    metadata = data_obj.get("metadata") or {}
+    raw_payment_id = metadata.get("payment_id")
+    if raw_payment_id is not None:
+        try:
+            payment_id = int(raw_payment_id)
+            payment = await get_payment_by_id(db, payment_id)
+            if payment is not None:
+                return payment
+        except (TypeError, ValueError):
+            pass
+
+    candidates: list[str] = []
+    obj_id = data_obj.get("id")
+    if isinstance(obj_id, str) and obj_id:
+        candidates.append(obj_id)
+
+    checkout_session_id = data_obj.get("checkout_session")
+    if isinstance(checkout_session_id, str) and checkout_session_id:
+        candidates.append(checkout_session_id)
+
+    if (
+        settings.STRIPE_SECRET_KEY
+        and isinstance(obj_id, str)
+        and obj_id.startswith("pi_")
+    ):
+        try:
+            stripe = _get_stripe_client()
+            sessions = stripe.checkout.Session.list(payment_intent=obj_id, limit=1)
+            session_data = getattr(sessions, "data", None) or []
+            if session_data:
+                sid = getattr(session_data[0], "id", None)
+                if isinstance(sid, str) and sid:
+                    candidates.append(sid)
+        except Exception:
+            logger.warning(
+                "Failed to resolve checkout session for payment_intent %s",
+                obj_id,
+                exc_info=True,
+            )
+
+    for candidate in dict.fromkeys(candidates):
+        res = await db.execute(
+            select(Payment)
+            .options(*_payment_load_options())
+            .where(Payment.external_payment_id == candidate)
+        )
+        payment = res.scalar_one_or_none()
+        if payment is not None:
+            return payment
+
+    return None
 
 
 async def handle_stripe_webhook(
@@ -347,47 +471,49 @@ async def handle_stripe_webhook(
     payload: bytes,
     sig_header: str | None,
 ) -> str:
-    webhook_secret = getattr(settings, "STRIPE_WEBHOOK_SECRET", "")
-    if webhook_secret:
-        import stripe  # type: ignore[import-not-found]
+    if not settings.STRIPE_WEBHOOK_SECRET:
+        raise ValueError("STRIPE_WEBHOOK_SECRET is not configured")
 
-        event = stripe.Webhook.construct_event(
-            payload=payload,
-            sig_header=sig_header or "",
-            secret=webhook_secret,
-        )
-    else:
-        event = json.loads(payload.decode("utf-8"))
-
-    event_type: str = event.get("type", "")
-    data_obj: dict[str, Any] = event.get("data", {}).get("object", {})
-    external_id: str | None = data_obj.get("id")
-
-    if not external_id:
-        return "ignored_no_id"
-
-    res = await db.execute(
-        select(Payment)
-        .options(*_payment_load_options())
-        .where(Payment.external_payment_id == external_id)
+    stripe = _get_stripe_client()
+    event = stripe.Webhook.construct_event(
+        payload=payload,
+        sig_header=sig_header or "",
+        secret=settings.STRIPE_WEBHOOK_SECRET,
     )
-    payment = res.scalar_one_or_none()
+
+    event_dict = _event_to_dict(event)
+    event_type: str = str(event_dict.get("type") or getattr(event, "type", "") or "")
+    data_section = event_dict.get("data") or {}
+    data_obj: dict[str, Any] = (
+        data_section.get("object") if isinstance(data_section, dict) else {}
+    ) or {}
+
+    payment = await _find_payment_for_webhook(db, data_obj)
     if payment is None:
         return "ignored_unknown_payment"
 
     if event_type == "checkout.session.completed":
         if payment.status == PaymentStatusEnum.PENDING:
             await _mark_payment_succeeded(db, payment)
-        return "marked_successful"
+            return "marked_successful"
+        return "already_processed"
 
     if event_type in ("checkout.session.expired", "payment_intent.payment_failed"):
         if payment.status == PaymentStatusEnum.PENDING:
             await _mark_payment_canceled(db, payment)
-        return "marked_canceled"
+            return "marked_canceled"
+        return "already_processed"
 
     if event_type == "charge.refunded":
-        payment.status = PaymentStatusEnum.REFUNDED
-        await db.commit()
-        return "marked_refunded"
+        if payment.status != PaymentStatusEnum.REFUNDED:
+            await _sync_payment_and_order_status(
+                db=db,
+                payment=payment,
+                payment_status=PaymentStatusEnum.REFUNDED,
+                order_status=OrderStatusEnum.CANCELED,
+                send_email=False,
+            )
+            return "marked_refunded"
+        return "already_processed"
 
     return f"ignored_{event_type}"

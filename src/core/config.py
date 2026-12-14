@@ -1,3 +1,4 @@
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -39,6 +40,12 @@ class Settings(BaseSettings):
         "?session_id={CHECKOUT_SESSION_ID}"
     )
     STRIPE_CANCEL_URL: str = "http://localhost:8000/api/v1/payments/cancel"
+
+    @model_validator(mode="after")
+    def validate_stripe_webhook_secret(self) -> "Settings":
+        if not self.STRIPE_WEBHOOK_SECRET.strip():
+            raise ValueError("STRIPE_WEBHOOK_SECRET must not be empty")
+        return self
 
     model_config = SettingsConfigDict(
         env_file=".env",

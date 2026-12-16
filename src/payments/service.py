@@ -345,13 +345,15 @@ async def _mark_payment_canceled(
     )
 
 
-def _create_stripe_refund(payment: Payment) -> None:
+def _create_stripe_refund(payment: Payment) -> Any:
     if not settings.STRIPE_SECRET_KEY:
-        return
+        raise ValueError("STRIPE_SECRET_KEY is not configured for Stripe refund")
     if not payment.external_payment_id or payment.external_payment_id.startswith(
-        "cs_local_"
+        ("cs_local_", "cs_pending_")
     ):
-        return
+        raise ValueError(
+            "Payment does not have a valid Stripe payment reference for refund"
+        )
 
     stripe = _get_stripe_client()
     refund_params: dict[str, Any] = {
@@ -371,7 +373,15 @@ def _create_stripe_refund(payment: Payment) -> None:
             raise ValueError("Stripe checkout session has no payment_intent to refund")
         refund_params["payment_intent"] = payment_intent
 
-    stripe.Refund.create(**refund_params)
+    refund = stripe.Refund.create(**refund_params)
+    refund_id = (
+        refund.get("id")
+        if isinstance(refund, dict)
+        else getattr(refund, "id", None)
+    )
+    if not refund_id:
+        raise RuntimeError("Stripe refund did not return a refund ID")
+    return refund
 
 
 async def refund_payment(
@@ -414,44 +424,69 @@ async def _find_payment_for_webhook(
     data_obj: dict[str, Any],
 ) -> Payment | None:
     metadata = data_obj.get("metadata") or {}
-    raw_payment_id = metadata.get("payment_id")
-    if raw_payment_id is not None:
-        try:
-            payment_id = int(raw_payment_id)
-            payment = await get_payment_by_id(db, payment_id)
-            if payment is not None:
-                return payment
-        except (TypeError, ValueError):
-            pass
+    if isinstance(metadata, dict):
+        raw_payment_id = metadata.get("payment_id")
+        if raw_payment_id is not None:
+            try:
+                payment = await get_payment_by_id(db, int(raw_payment_id))
+                if payment is not None:
+                    return payment
+            except (TypeError, ValueError):
+                pass
 
     candidates: list[str] = []
     obj_id = data_obj.get("id")
     if isinstance(obj_id, str) and obj_id:
         candidates.append(obj_id)
 
-    checkout_session_id = data_obj.get("checkout_session")
-    if isinstance(checkout_session_id, str) and checkout_session_id:
-        candidates.append(checkout_session_id)
+    for field in ("checkout_session", "payment_intent", "latest_charge"):
+        val = data_obj.get(field)
+        if isinstance(val, str) and val:
+            candidates.append(val)
 
-    if (
-        settings.STRIPE_SECRET_KEY
-        and isinstance(obj_id, str)
-        and obj_id.startswith("pi_")
-    ):
-        try:
-            stripe = _get_stripe_client()
-            sessions = stripe.checkout.Session.list(payment_intent=obj_id, limit=1)
-            session_data = getattr(sessions, "data", None) or []
-            if session_data:
-                sid = getattr(session_data[0], "id", None)
-                if isinstance(sid, str) and sid:
-                    candidates.append(sid)
-        except Exception:
-            logger.warning(
-                "Failed to resolve checkout session for payment_intent %s",
-                obj_id,
-                exc_info=True,
-            )
+    pi_candidates = [c for c in list(candidates) if c.startswith("pi_")]
+    if settings.STRIPE_SECRET_KEY:
+        stripe = _get_stripe_client()
+        for pi_id in pi_candidates:
+            try:
+                sessions = stripe.checkout.Session.list(payment_intent=pi_id, limit=1)
+                session_data = getattr(sessions, "data", None) or []
+                for sess in session_data:
+                    sid = (
+                        sess.get("id")
+                        if isinstance(sess, dict)
+                        else getattr(sess, "id", None)
+                    )
+                    if isinstance(sid, str) and sid:
+                        candidates.append(sid)
+            except Exception:
+                logger.warning(
+                    "Failed to resolve checkout session for payment_intent %s",
+                    pi_id,
+                    exc_info=True,
+                )
+            try:
+                pi_obj = stripe.PaymentIntent.retrieve(pi_id)
+                pi_dict = _event_to_dict(pi_obj)
+                pi_meta = pi_dict.get("metadata") or {}
+                if isinstance(pi_meta, dict) and pi_meta.get("payment_id"):
+                    try:
+                        payment = await get_payment_by_id(
+                            db, int(pi_meta["payment_id"])
+                        )
+                        if payment is not None:
+                            return payment
+                    except (TypeError, ValueError):
+                        pass
+                latest_charge = pi_dict.get("latest_charge")
+                if isinstance(latest_charge, str) and latest_charge:
+                    candidates.append(latest_charge)
+            except Exception:
+                logger.warning(
+                    "Failed to retrieve payment_intent %s",
+                    pi_id,
+                    exc_info=True,
+                )
 
     for candidate in dict.fromkeys(candidates):
         res = await db.execute(

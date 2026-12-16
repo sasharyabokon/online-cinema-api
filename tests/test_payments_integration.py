@@ -17,6 +17,7 @@ from src.core.config import settings
 from src.movies.models import Certification, Genre, Movie
 from src.orders.models import Order, OrderStatusEnum
 from src.payments.models import PaymentStatusEnum
+from src.payments.service import refund_payment
 
 
 @pytest.fixture(autouse=True)
@@ -297,3 +298,170 @@ async def test_payment_decline_webhook_and_admin_refund(
     )
     assert refund_resp.status_code == 200
     assert refund_resp.json()["status"] == PaymentStatusEnum.REFUNDED.value
+
+
+async def test_webhook_real_payment_failed_and_charge_refunded_payloads(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, user_token = await _create_active_user_and_token(
+        client, db_session, "stripepayload@example.com"
+    )
+    _, order_id = await _create_movie_and_pending_order(
+        client, db_session, user_token
+    )
+
+    create_resp = await client.post(
+        "/api/v1/payments",
+        headers=_auth_headers(user_token),
+        json={"order_id": order_id},
+    )
+    assert create_resp.status_code == 201
+    payment = create_resp.json()
+    session_id = payment["external_payment_id"]
+    pi_id = "pi_test_real_987654321"
+    charge_id = "ch_test_real_987654321"
+
+    monkeypatch.setattr(settings, "STRIPE_SECRET_KEY", "sk_test_dummy")
+
+    with patch(
+        "stripe.checkout.Session.list",
+        return_value=MagicMock(data=[MagicMock(id=session_id)]),
+    ):
+        failed_payload = json.dumps(
+            {
+                "id": "evt_test_failed_1",
+                "object": "event",
+                "type": "payment_intent.payment_failed",
+                "data": {
+                    "object": {
+                        "id": pi_id,
+                        "object": "payment_intent",
+                        "status": "requires_payment_method",
+                        "latest_charge": charge_id,
+                    }
+                },
+            }
+        ).encode("utf-8")
+        failed_resp = await client.post(
+            "/api/v1/payments/webhook",
+            content=failed_payload,
+            headers=_signed_webhook_headers(failed_payload),
+        )
+        assert failed_resp.status_code == 200
+        assert failed_resp.json()["status"] == "marked_canceled"
+
+    order_row = await db_session.get(Order, order_id)
+    assert order_row is not None
+    order_row.status = OrderStatusEnum.PENDING
+    await db_session.commit()
+
+    p2_resp = await client.post(
+        "/api/v1/payments",
+        headers=_auth_headers(user_token),
+        json={"order_id": order_id},
+    )
+    assert p2_resp.status_code == 201
+    p2 = p2_resp.json()
+    p2_session_id = p2["external_payment_id"]
+    p2_pi_id = "pi_test_real_paid_111"
+    p2_charge_id = "ch_test_real_paid_111"
+
+    paid_payload = json.dumps(
+        {
+            "id": "evt_test_paid_1",
+            "object": "event",
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "id": p2_session_id,
+                    "object": "checkout.session",
+                    "payment_intent": p2_pi_id,
+                }
+            },
+        }
+    ).encode("utf-8")
+    paid_resp = await client.post(
+        "/api/v1/payments/webhook",
+        content=paid_payload,
+        headers=_signed_webhook_headers(paid_payload),
+    )
+    assert paid_resp.status_code == 200
+    assert paid_resp.json()["status"] == "marked_successful"
+
+    with patch(
+        "stripe.checkout.Session.list",
+        return_value=MagicMock(data=[MagicMock(id=p2_session_id)]),
+    ):
+        refunded_payload = json.dumps(
+            {
+                "id": "evt_test_refunded_1",
+                "object": "event",
+                "type": "charge.refunded",
+                "data": {
+                    "object": {
+                        "id": p2_charge_id,
+                        "object": "charge",
+                        "paid": True,
+                        "refunded": True,
+                        "payment_intent": p2_pi_id,
+                    }
+                },
+            }
+        ).encode("utf-8")
+        refunded_resp = await client.post(
+            "/api/v1/payments/webhook",
+            content=refunded_payload,
+            headers=_signed_webhook_headers(refunded_payload),
+        )
+        assert refunded_resp.status_code == 200
+        assert refunded_resp.json()["status"] == "marked_refunded"
+
+
+async def test_refund_not_marked_refunded_without_real_stripe_refund(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, user_token = await _create_active_user_and_token(
+        client, db_session, "norefunduser@example.com"
+    )
+    _, order_id = await _create_movie_and_pending_order(
+        client, db_session, user_token
+    )
+
+    create_resp = await client.post(
+        "/api/v1/payments",
+        headers=_auth_headers(user_token),
+        json={"order_id": order_id},
+    )
+    assert create_resp.status_code == 201
+    payment = create_resp.json()
+
+    payload = json.dumps(
+        {
+            "type": "checkout.session.completed",
+            "data": {"object": {"id": payment["external_payment_id"]}},
+        }
+    ).encode("utf-8")
+    wh_resp = await client.post(
+        "/api/v1/payments/webhook",
+        content=payload,
+        headers=_signed_webhook_headers(payload),
+    )
+    assert wh_resp.status_code == 200
+
+    with patch(
+        "src.payments.service._create_stripe_refund",
+        side_effect=ValueError("Stripe refund failed"),
+    ):
+        with pytest.raises(ValueError):
+            await refund_payment(db_session, payment["id"])
+
+    detail = await client.get(
+        f"/api/v1/payments/{payment['id']}",
+        headers=_auth_headers(user_token),
+    )
+    assert detail.status_code == 200
+    assert detail.json()["status"] == PaymentStatusEnum.SUCCESSFUL.value

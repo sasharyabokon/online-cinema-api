@@ -1,4 +1,7 @@
 from collections.abc import AsyncGenerator
+import os
+
+os.environ.setdefault("STRIPE_WEBHOOK_SECRET", "whsec_test_secret")
 
 import pytest
 from httpx import ASGITransport, AsyncClient

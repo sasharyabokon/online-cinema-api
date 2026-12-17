@@ -16,7 +16,6 @@ from src.accounts.models import User, UserGroupEnum
 from src.core.database import get_db
 from src.payments.models import Payment, PaymentStatusEnum
 from src.payments.schemas import (
-    PaymentConfirmRequest,
     PaymentCreateRequest,
     PaymentItemResponse,
     PaymentListResponse,
@@ -24,7 +23,6 @@ from src.payments.schemas import (
     WebhookAckResponse,
 )
 from src.payments.service import (
-    confirm_payment,
     create_payment,
     get_payment_by_id,
     handle_stripe_webhook,
@@ -141,40 +139,14 @@ async def create_payment_endpoint(
     return _to_payment_response(payment, checkout_url=checkout_url)
 
 
-@router.post("/{payment_id}/confirm", response_model=PaymentResponse)
-async def confirm_payment_endpoint(
-    payment_id: int,
-    payload: PaymentConfirmRequest,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> PaymentResponse:
-    try:
-        payment = await confirm_payment(
-            db,
-            payment_id=payment_id,
-            user_id=current_user.id,
-            external_payment_id=payload.external_payment_id,
-            success=payload.success,
-        )
-    except LookupError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
-    return _to_payment_response(payment)
-
-
 @router.post("/webhook", response_model=WebhookAckResponse)
 async def stripe_webhook_endpoint(
     request: Request,
     stripe_signature: str | None = Header(default=None, alias="Stripe-Signature"),
     db: AsyncSession = Depends(get_db),
 ) -> WebhookAckResponse:
+    import stripe  # type: ignore[import-not-found]
+
     raw_body = await request.body()
     try:
         result = await handle_stripe_webhook(
@@ -182,7 +154,7 @@ async def stripe_webhook_endpoint(
             payload=raw_body,
             sig_header=stripe_signature,
         )
-    except ValueError as exc:
+    except (ValueError, stripe.SignatureVerificationError) as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),

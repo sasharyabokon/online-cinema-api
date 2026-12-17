@@ -2,6 +2,7 @@ import logging
 from typing import Any
 
 from sqlalchemy import Select, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -22,7 +23,8 @@ from src.movies.schemas import (
     MovieCreateRequest,
     MovieUpdateRequest,
 )
-from src.orders.service import is_movie_purchased
+from src.orders.models import OrderItem
+
 
 logger = logging.getLogger(__name__)
 
@@ -254,11 +256,18 @@ async def update_movie(
 
 
 async def delete_movie(db: AsyncSession, movie: Movie) -> None:
-    if await is_movie_purchased(db, movie.id):
-        raise ValueError("Cannot delete a movie that has already been purchased")
+    order_item_res = await db.execute(
+        select(OrderItem.id).where(OrderItem.movie_id == movie.id).limit(1)
+    )
+    if order_item_res.scalar_one_or_none() is not None:
+        raise ValueError("Cannot delete a movie that is referenced in orders")
 
     await db.delete(movie)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise ValueError("Cannot delete a movie that is referenced in orders") from exc
 
 
 async def toggle_movie_like(

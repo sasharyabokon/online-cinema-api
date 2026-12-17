@@ -11,7 +11,7 @@ from src.cart.models import CartItem
 from src.core.database import AsyncSessionLocal
 from src.movies.models import Certification, Director, Genre, Movie, Star
 from src.orders.models import Order, OrderItem, OrderStatusEnum
-from src.payments.models import PaymentItem, PaymentStatusEnum
+from src.payments.models import PaymentItem
 
 
 async def _get_or_create_group(db: AsyncSession, name: UserGroupEnum) -> UserGroup:
@@ -185,22 +185,198 @@ async def seed() -> None:
         }
 
         catalog_spec = [
-            ("Inception", 2010, 148, 8.8, 2500000, "9.99", "PG-13", ["Action", "Sci-Fi", "Thriller"], ["Leonardo DiCaprio"], ["Christopher Nolan"]),
-            ("The Dark Knight", 2008, 152, 9.0, 2900000, "11.99", "PG-13", ["Action", "Crime", "Drama"], ["Christian Bale"], ["Christopher Nolan"]),
-            ("Oppenheimer", 2023, 180, 8.3, 750000, "14.99", "R", ["Drama"], ["Cillian Murphy", "Florence Pugh"], ["Christopher Nolan"]),
-            ("Dune: Part One", 2021, 155, 8.0, 820000, "12.99", "PG-13", ["Sci-Fi", "Adventure", "Drama"], ["Timothee Chalamet", "Zendaya"], ["Denis Villeneuve"]),
-            ("Dune: Part Two", 2024, 166, 8.5, 540000, "15.99", "PG-13", ["Sci-Fi", "Adventure", "Action"], ["Timothee Chalamet", "Zendaya", "Florence Pugh"], ["Denis Villeneuve"]),
-            ("Blade Runner 2049", 2017, 164, 8.0, 650000, "8.99", "R", ["Sci-Fi", "Thriller", "Drama"], ["Ryan Gosling"], ["Denis Villeneuve"]),
-            ("Arrival", 2016, 116, 7.9, 780000, "7.99", "PG-13", ["Sci-Fi", "Drama"], ["Timothee Chalamet"], ["Denis Villeneuve"]),
-            ("Barbie", 2023, 114, 6.9, 520000, "9.49", "PG-13", ["Comedy", "Adventure", "Fantasy"], ["Margot Robbie", "Ryan Gosling"], ["Greta Gerwig"]),
-            ("Little Women", 2019, 135, 7.8, 240000, "8.49", "PG", ["Drama"], ["Timothee Chalamet", "Florence Pugh"], ["Greta Gerwig"]),
-            ("The Wolf of Wall Street", 2013, 180, 8.2, 1600000, "9.99", "R", ["Comedy", "Crime", "Drama"], ["Leonardo DiCaprio", "Margot Robbie"], ["Martin Scorsese"]),
-            ("The Departed", 2006, 151, 8.5, 1450000, "8.99", "R", ["Crime", "Drama", "Thriller"], ["Leonardo DiCaprio"], ["Martin Scorsese"]),
-            ("Fight Club", 1999, 139, 8.8, 2300000, "7.99", "R", ["Drama", "Thriller"], ["Christian Bale"], ["David Fincher"]),
-            ("Se7en", 1995, 127, 8.6, 1850000, "7.49", "R", ["Crime", "Drama", "Thriller"], ["Christian Bale"], ["David Fincher"]),
-            ("Gone Girl", 2014, 149, 8.1, 1050000, "8.99", "R", ["Drama", "Thriller"], ["Christian Bale"], ["David Fincher"]),
-            ("The Social Network", 2010, 120, 7.8, 790000, "6.99", "PG-13", ["Drama"], ["Margot Robbie"], ["David Fincher"]),
-            ("Once Upon a Time in Hollywood", 2019, 161, 7.6, 860000, "10.99", "R", ["Comedy", "Drama"], ["Leonardo DiCaprio", "Margot Robbie"], ["Martin Scorsese"]),
+            (
+                "Inception",
+                2010,
+                148,
+                8.8,
+                2500000,
+                "9.99",
+                "PG-13",
+                ["Action", "Sci-Fi", "Thriller"],
+                ["Leonardo DiCaprio"],
+                ["Christopher Nolan"],
+            ),
+            (
+                "The Dark Knight",
+                2008,
+                152,
+                9.0,
+                2900000,
+                "11.99",
+                "PG-13",
+                ["Action", "Crime", "Drama"],
+                ["Christian Bale"],
+                ["Christopher Nolan"],
+            ),
+            (
+                "Oppenheimer",
+                2023,
+                180,
+                8.3,
+                750000,
+                "14.99",
+                "R",
+                ["Drama"],
+                ["Cillian Murphy", "Florence Pugh"],
+                ["Christopher Nolan"],
+            ),
+            (
+                "Dune: Part One",
+                2021,
+                155,
+                8.0,
+                820000,
+                "12.99",
+                "PG-13",
+                ["Sci-Fi", "Adventure", "Drama"],
+                ["Timothee Chalamet", "Zendaya"],
+                ["Denis Villeneuve"],
+            ),
+            (
+                "Dune: Part Two",
+                2024,
+                166,
+                8.5,
+                540000,
+                "15.99",
+                "PG-13",
+                ["Sci-Fi", "Adventure", "Action"],
+                ["Timothee Chalamet", "Zendaya", "Florence Pugh"],
+                ["Denis Villeneuve"],
+            ),
+            (
+                "Blade Runner 2049",
+                2017,
+                164,
+                8.0,
+                650000,
+                "8.99",
+                "R",
+                ["Sci-Fi", "Thriller", "Drama"],
+                ["Ryan Gosling"],
+                ["Denis Villeneuve"],
+            ),
+            (
+                "Arrival",
+                2016,
+                116,
+                7.9,
+                780000,
+                "7.99",
+                "PG-13",
+                ["Sci-Fi", "Drama"],
+                ["Timothee Chalamet"],
+                ["Denis Villeneuve"],
+            ),
+            (
+                "Barbie",
+                2023,
+                114,
+                6.9,
+                520000,
+                "9.49",
+                "PG-13",
+                ["Comedy", "Adventure", "Fantasy"],
+                ["Margot Robbie", "Ryan Gosling"],
+                ["Greta Gerwig"],
+            ),
+            (
+                "Little Women",
+                2019,
+                135,
+                7.8,
+                240000,
+                "8.49",
+                "PG",
+                ["Drama"],
+                ["Timothee Chalamet", "Florence Pugh"],
+                ["Greta Gerwig"],
+            ),
+            (
+                "The Wolf of Wall Street",
+                2013,
+                180,
+                8.2,
+                1600000,
+                "9.99",
+                "R",
+                ["Comedy", "Crime", "Drama"],
+                ["Leonardo DiCaprio", "Margot Robbie"],
+                ["Martin Scorsese"],
+            ),
+            (
+                "The Departed",
+                2006,
+                151,
+                8.5,
+                1450000,
+                "8.99",
+                "R",
+                ["Crime", "Drama", "Thriller"],
+                ["Leonardo DiCaprio"],
+                ["Martin Scorsese"],
+            ),
+            (
+                "Fight Club",
+                1999,
+                139,
+                8.8,
+                2300000,
+                "7.99",
+                "R",
+                ["Drama", "Thriller"],
+                ["Christian Bale"],
+                ["David Fincher"],
+            ),
+            (
+                "Se7en",
+                1995,
+                127,
+                8.6,
+                1850000,
+                "7.49",
+                "R",
+                ["Crime", "Drama", "Thriller"],
+                ["Christian Bale"],
+                ["David Fincher"],
+            ),
+            (
+                "Gone Girl",
+                2014,
+                149,
+                8.1,
+                1050000,
+                "8.99",
+                "R",
+                ["Drama", "Thriller"],
+                ["Christian Bale"],
+                ["David Fincher"],
+            ),
+            (
+                "The Social Network",
+                2010,
+                120,
+                7.8,
+                790000,
+                "6.99",
+                "PG-13",
+                ["Drama"],
+                ["Margot Robbie"],
+                ["David Fincher"],
+            ),
+            (
+                "Once Upon a Time in Hollywood",
+                2019,
+                161,
+                7.6,
+                860000,
+                "10.99",
+                "R",
+                ["Comedy", "Drama"],
+                ["Leonardo DiCaprio", "Margot Robbie"],
+                ["Martin Scorsese"],
+            ),
         ]
 
         created_movies: list[Movie] = []
@@ -272,8 +448,10 @@ async def seed() -> None:
 
             payment_insert = await db.execute(
                 text(
-                    "INSERT INTO payments (user_id, order_id, amount, status, external_payment_id) "
-                    "VALUES (:user_id, :order_id, :amount, CAST(:status AS payment_status_enum), :ext_id) "
+                    "INSERT INTO payments "
+                    "(user_id, order_id, amount, status, external_payment_id) "
+                    "VALUES (:user_id, :order_id, :amount, "
+                    "CAST(:status AS payment_status_enum), :ext_id) "
                     "RETURNING id"
                 ),
                 {
@@ -304,7 +482,8 @@ async def seed() -> None:
         await db.commit()
         print(
             f"Seed completed: {len(created_movies)} movies, "
-            f"users=({admin.email}, {moderator.email}, {viewer_1.email}, {viewer_2.email})"
+            f"users=({admin.email}, {moderator.email}, "
+            f"{viewer_1.email}, {viewer_2.email})"
         )
 
 
